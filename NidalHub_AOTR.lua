@@ -123,7 +123,7 @@ local Settings = {
     FarmKeepSegments = 1,
     MissionMap = "Shiganshina",
 
-    AutoBladesRefill = false,
+    AutoBladesRefill = true,
     AutoSpearsRefill = false,
     AutoSpearFire = false,
     KillFromAbove = false,
@@ -413,7 +413,7 @@ do
 end
 
 -- -----------------------------------------------------------------------------
--- Tabs and placeholder UI controls
+-- Tabs and controls (some game-specific options remain previews)
 -- -----------------------------------------------------------------------------
 
 local Tabs = {
@@ -771,6 +771,15 @@ environment.__NIDAL_AOTR_AGENT = { Disconnect = cleanup }
             return true
         end
 
+        -- A no-response retry or respawn must not leave an old Actor listener
+        -- reading the same PlayerScripts command attribute.
+        if Farm.AgentMailbox and Farm.AgentToken then
+            pcall(function()
+                Farm.AgentMailbox:SetAttribute("NIDAL_AOTR_STOP", Farm.AgentToken)
+            end)
+        end
+        Farm.AgentToken, Farm.AgentMailbox, Farm.AgentActor, Farm.AgentCharacter = nil, nil, nil, nil
+
         local actorsOk, actors = pcall(getactors)
         if not actorsOk or type(actors) ~= "table" then return false, "Could not enumerate the character Actor" end
         local actor
@@ -1081,10 +1090,12 @@ environment.__NIDAL_AOTR_AGENT = { Disconnect = cleanup }
             local mapName = Workspace:GetAttribute("Map")
             if mapName == "Trade" then
                 setStatus("Leave Trade Hub to start missions")
+            elseif mapName ~= "Lobby" then
+                setStatus("Waiting for the AOTR lobby")
             elseif Settings.AutoStartMission then
                 createMission()
             else
-                setStatus("Join a Skirmish or enable Auto Start Mission")
+                setStatus("Join a Shiganshina Skirmish or enable Auto Start Mission")
             end
             return 1
         end
@@ -1176,12 +1187,16 @@ environment.__NIDAL_AOTR_AGENT = { Disconnect = cleanup }
         if Farm.Active then return true end
         if game.GameId ~= UNIVERSE_ID then
             Settings.AutoFarm = false
+            if UI.AutoFarm then pcall(function() UI.AutoFarm:Set(false) end) end
+            SaveAfterChange()
             setStatus("Wrong Roblox experience")
             Notify("Auto Hover Farm", "This farm only supports Attack on Titan Revolution.", "Error")
             return false
         end
         if type(getactors) ~= "function" or type(run_on_actor) ~= "function" then
             Settings.AutoFarm = false
+            if UI.AutoFarm then pcall(function() UI.AutoFarm:Set(false) end) end
+            SaveAfterChange()
             setStatus("Executor missing Actor support")
             Notify("Auto Hover Farm", "Your executor must support getactors() and run_on_actor() to use AOTR's blade input. The farm was not started.", "Error")
             return false
@@ -1367,7 +1382,7 @@ AddToggle(Tabs.Missions, "AutoFarm", "Auto Hover Farm", "Targets living titans, 
     FarmController.SetEnabled(enabled)
 end, true)
 AddToggle(Tabs.Missions, "SafeFarm", "Safe Farm Mode", "Temporarily disables character collision near walls and restores it when stopped", nil, true)
-AddToggle(Tabs.Missions, "PrioritizeBosses", "Prioritize Boss Titans", "Boss priority is reserved for a later mission-objective pass", nil, true)
+AddToggle(Tabs.Missions, "PrioritizeBosses", "Prioritize Boss Titans", "Preview only: boss objective prioritization is not connected yet")
 Tabs.Missions:Slider({
     Title = "Hover Height",
     Desc = "Height above the nape after each strike",
@@ -2117,8 +2132,8 @@ local function LoadNamedProfile(rawName)
     return true
 end
 
--- Recommended mission-farming preset. It only updates saved UI values in this build;
--- no AOTR gameplay automation is connected yet.
+-- Recommended mission-farming preset. Connected controls start the initial Auto Hover Farm;
+-- remaining mission and visual placeholders are not falsely presented as active.
 local function ApplyRecommendedFarmPreset()
     local recommended = {
         -- Mission loop
