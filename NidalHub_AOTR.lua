@@ -2164,8 +2164,9 @@ local function ApplyRecommendedFarmPreset()
         -- Mission loop
         AutoStartMission = true,
         AutoRetryMission = true,
-        AutoSkipCutscene = true,
-        AutoFreeChest = true,
+        -- These controls are still UI previews; never enable them in a preset.
+        AutoSkipCutscene = false,
+        AutoFreeChest = false,
         AutoPremiumChest = false,
         MissionStartDelay = 4,
         MissionDifficulty = "Highest Cleared",
@@ -2181,7 +2182,8 @@ local function ApplyRecommendedFarmPreset()
         FarmBladeHold = 0.12,
         FarmStartGap = 55,
         FarmKeepSegments = 1,
-        PrioritizeBosses = true,
+        -- Boss prioritization and true multi-hit are not connected in this build.
+        PrioritizeBosses = false,
         MultiHit = false,
         MultiHitCount = 1,
         HitDelay = 0.70,
@@ -2193,11 +2195,12 @@ local function ApplyRecommendedFarmPreset()
         AutoSpearFire = false,
 
         -- Useful visual assistance
-        TitanESP = true,
-        NapeESP = true,
-        ESPShowName = true,
-        ESPShowDistance = true,
-        ESPShowHealth = true,
+        -- ESP controls are previews only; keep them off until implemented.
+        TitanESP = false,
+        NapeESP = false,
+        ESPShowName = false,
+        ESPShowDistance = false,
+        ESPShowHealth = false,
         ESPShowLayers = false,
         ESPColor = "Purple",
 
@@ -2217,13 +2220,13 @@ local function ApplyRecommendedFarmPreset()
     SyncUIToSettings()
     SaveConfig(true)
     FarmController.SetEnabled(Settings.AutoFarm)
-    Notify("Recommended Preset", "Recommended Auto Hover Farm settings applied. True multi-hit remains disabled; the farm attacks one titan at a time.", "Success")
+    Notify("Recommended Preset", "Connected mission and one-titan farm settings applied. ESP, cutscene/chest automation and true multi-hit remain off because they are not implemented.", "Success")
 end
 
 Tabs.Settings:Section({ Title = "Farming Presets", Icon = "zap" })
 Tabs.Settings:Button({
     Title = "Apply Recommended Mission Farm",
-    Desc = "Shiganshina mission loop, elevated nape approach, safe retreat, blade reload/refill, grab escape and Titan ESP",
+    Desc = "Enables only connected Shiganshina mission and Auto Hover Farm controls; preview-only ESP, cutscene and multi-hit options stay off",
     AutoSave = false,
     Callback = ApplyRecommendedFarmPreset,
 })
