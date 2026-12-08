@@ -1268,10 +1268,11 @@ local function LoadNamedProfile(rawName)
     return true
 end
 
--- Recommended farming preset. This only changes saved UI values; no game automation
--- is connected in this foundation build.
+-- Recommended mission-farming preset. It only updates saved UI values in this build;
+-- no AOTR gameplay automation is connected yet.
 local function ApplyRecommendedFarmPreset()
     local recommended = {
+        -- Mission loop
         AutoStartMission = true,
         AutoRetryMission = true,
         AutoSkipCutscene = true,
@@ -1279,31 +1280,52 @@ local function ApplyRecommendedFarmPreset()
         AutoPremiumChest = false,
         MissionStartDelay = 4,
         MissionDifficulty = "Highest Cleared",
+
+        -- Targeting and combat configuration
         AutoFarm = true,
         SafeFarm = true,
+        PrioritizeBosses = true,
         MultiHit = true,
         MultiHitCount = 3,
         HitDelay = 0.45,
         PauseBetweenKills = 0.50,
-        PrioritizeBosses = true,
         AutoReload = true,
-        AutoGrabEscape = false,
+        AutoGrabEscape = true,
         AutoBladesRefill = true,
         AutoSpearsRefill = true,
         AutoSpearFire = false,
+
+        -- Useful visual assistance
+        TitanESP = true,
+        NapeESP = true,
+        ESPShowName = true,
+        ESPShowDistance = true,
+        ESPShowHealth = true,
+        ESPShowLayers = false,
+        ESPColor = "Purple",
+
+        -- Keep higher-risk movement and raid automation separate
+        MovementMode = "Default",
+        MovementSpeed = 1,
+        MovementHeight = 1,
+        KillFromAbove = false,
+        NapeExtend = false,
+        TitanRipper = false,
+        AutoRaid = false,
+        AutoRetryRaid = false,
     }
     for key, value in pairs(recommended) do
         Settings[key] = value
     end
     SyncUIToSettings()
     SaveConfig(true)
-    Notify("Recommended Preset", "Balanced farming values applied. Gameplay modules are still placeholders in this build.", "Success")
+    Notify("Recommended Preset", "Mission farming profile applied. Gameplay modules are still placeholders in this build.", "Success")
 end
 
 Tabs.Settings:Section({ Title = "Farming Presets", Icon = "zap" })
 Tabs.Settings:Button({
-    Title = "Apply Balanced Farm Preset",
-    Desc = "Mission retry, cutscenes, free chest, boss priority, conservative multi-hit and reload values",
+    Title = "Apply Recommended Mission Farm",
+    Desc = "Auto mission loop, free chest, boss priority, safe multi-hit x3, auto reload/refill, grab escape and Titan ESP",
     AutoSave = false,
     Callback = ApplyRecommendedFarmPreset,
 })
