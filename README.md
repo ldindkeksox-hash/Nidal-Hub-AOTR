@@ -20,7 +20,7 @@ This is a separate AOTR project that reuses the Nidal Hub visual style. It does 
 
 The initial gameplay module is deliberately narrow:
 
-- **Supported activity:** Shiganshina, Skirmish, blade equipment, one player.
+- **Supported activity:** Shiganshina, Skirmish and blade equipment. Solo play is recommended; multiplayer behavior has not been verified.
 - Detects living titans in the mission and selects the nearest available target.
 - Approaches the titan's nape from an elevated rear/side angle, requests the game's own client blade input, then retreats to a high position.
 - Changes approach angle after a miss and respects a configurable minimum interval between swings.
