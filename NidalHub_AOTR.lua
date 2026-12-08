@@ -875,15 +875,33 @@ environment.__NIDAL_AOTR_AGENT = { Disconnect = cleanup }
     local function refillAtNearestTank()
         local _, _, root = getCharacter()
         if not root then return false, "Character root missing" end
-        local nearest, nearestDistance
+        local nearestSafe, safeDistance
+        local safest, safestClearance = nil, -math.huge
+        local titans = getTitans()
+
         for _, item in ipairs(Workspace:GetDescendants()) do
             if item.Name == "Refill" and item:IsA("BasePart") then
                 local distance = (item.Position - root.Position).Magnitude
-                if not nearestDistance or distance < nearestDistance then
-                    nearest, nearestDistance = item, distance
+                local titanClearance = math.huge
+                for _, titan in ipairs(titans) do
+                    local titanRoot = titan:FindFirstChild("HumanoidRootPart")
+                    if titanRoot then
+                        titanClearance = math.min(titanClearance, (titanRoot.Position - item.Position).Magnitude)
+                    end
+                end
+
+                if titanClearance > safestClearance then
+                    safest, safestClearance = item, titanClearance
+                end
+                if titanClearance >= 150 and (not safeDistance or distance < safeDistance) then
+                    nearestSafe, safeDistance = item, distance
                 end
             end
         end
+
+        -- Prefer a station at least 150 studs from every living titan; if none exists,
+        -- use the station with the greatest titan clearance rather than the nearest one.
+        local nearest = nearestSafe or safest
         if not nearest then return false, "No refill station found" end
 
         local refillPosition = CFrame.new(nearest.Position + Vector3.new(0, 3, 0))
@@ -1013,7 +1031,14 @@ environment.__NIDAL_AOTR_AGENT = { Disconnect = cleanup }
         placeCharacter(root, approach)
 
         local swingOk, swingReason = requestBladeSwing()
-        if not swingOk then return false, swingReason end
+        if not swingOk then
+            local _, _, currentRoot = getCharacter()
+            if currentRoot and Farm.Active and not Farm.Grabbed then
+                retreatToSafeHeight(currentRoot, 0.25)
+            end
+            Farm.Cooldowns[titan] = os.clock() + 1
+            return false, swingReason
+        end
         Farm.LastSwingAt = os.clock()
 
         local hitBefore = Farm.HitCount
@@ -1426,7 +1451,7 @@ AddToggle(Tabs.Combat, "AutoSpearFire", "Auto Spear Fire", "Automatically fires 
 AddToggle(Tabs.Combat, "AutoBladesRefill", "Auto Blades Refill", "Refills at the nearest station when spare blade sets are exhausted", nil, true)
 AddToggle(Tabs.Combat, "AutoSpearsRefill", "Auto Spears Refill", "Spear refill is not part of the blade farm route")
 AddToggle(Tabs.Combat, "MultiHit", "Multi Hit (Preview)", "Not connected: Auto Hover Farm attacks one titan nape at a time")
-AddSlider(Tabs.Combat, "MultiHitCount", "Targets Per Hit (Preview)", "Not connected: the farm currently selects one titan at a time", 1, 1, 1)
+AddSlider(Tabs.Combat, "MultiHitCount", "Targets Per Hit (Preview)", "Not connected: the farm currently selects one titan at a time", 1, 10, 1)
 AddSlider(Tabs.Combat, "HitDelay", "Hit Delay", "Delay between hit cycles", 0.10, 1.00, 0.05)
 AddToggle(Tabs.Combat, "AutoReload", "Auto Reload", "Reloads blades before the final segment is used", nil, true)
 AddToggle(Tabs.Combat, "AutoGrabEscape", "Auto Grab Escape", "Attempts the game's grab escape action when a grab is detected", nil, true)
