@@ -100,7 +100,18 @@ local Settings = {
     AutoFreeChest = false,
     AutoPremiumChest = false,
     MissionName = "",
-    MissionStartDelay = 3,
+    MissionStartDelay = 4,
+    MissionDifficulty = "Highest Cleared",
+
+    AutoFarm = false,
+    SafeFarm = true,
+    MultiHit = false,
+    MultiHitCount = 3,
+    HitDelay = 0.45,
+    PauseBetweenKills = 0.50,
+    PrioritizeBosses = true,
+    AutoReload = true,
+    AutoGrabEscape = false,
 
     AutoBladesRefill = false,
     AutoSpearsRefill = false,
@@ -562,6 +573,11 @@ AddToggle(Tabs.Missions, "AutoFreeChest", "Auto Free Chest", "Collects the free 
 AddToggle(Tabs.Missions, "AutoPremiumChest", "Auto Premium Chest", "Claims premium rewards only when eligible")
 AddInput(Tabs.Missions, "MissionName", "Mission Name", "Optional mission name filter", "Leave empty for any mission")
 AddSlider(Tabs.Missions, "MissionStartDelay", "Start Delay", "Delay before starting the next mission", 0, 15, 1)
+AddDropdown(Tabs.Missions, "MissionDifficulty", "Difficulty Target", "Recommended progression target; no difficulty automation is connected yet", { "Highest Cleared", "Normal", "Hard", "Severe", "Aberrant", "Freedom" })
+AddToggle(Tabs.Missions, "AutoFarm", "Auto Farm", "Farm mission objectives; configuration only in this build")
+AddToggle(Tabs.Missions, "SafeFarm", "Safe Farm Mode", "Prefer conservative movement and a pause between kills")
+AddToggle(Tabs.Missions, "PrioritizeBosses", "Prioritize Boss Titans", "Handle boss objectives before regular titans")
+AddSlider(Tabs.Missions, "PauseBetweenKills", "Pause Between Kills", "Small pause to reduce rushed target switching", 0, 2, 0.05)
 
 -- Combat / ODM
 AddPreviewNotice(Tabs.Combat, "ODM AND TITAN COMBAT")
@@ -571,6 +587,11 @@ AddToggle(Tabs.Combat, "TitanRipper", "Titan Ripper", "Titan combat option")
 AddToggle(Tabs.Combat, "AutoSpearFire", "Auto Spear Fire", "Automatically fires equipped spears")
 AddToggle(Tabs.Combat, "AutoBladesRefill", "Auto Blades Refill", "Refills blades when they run low")
 AddToggle(Tabs.Combat, "AutoSpearsRefill", "Auto Spears Refill", "Refills spears when they run low")
+AddToggle(Tabs.Combat, "MultiHit", "Multi Hit", "Multi-target hit option; configuration only in this build")
+AddSlider(Tabs.Combat, "MultiHitCount", "Targets Per Hit", "Conservative starting value; public scripts advertise higher counts but do not verify reliability", 1, 10, 1)
+AddSlider(Tabs.Combat, "HitDelay", "Hit Delay", "Delay between hit cycles", 0.10, 1.00, 0.05)
+AddToggle(Tabs.Combat, "AutoReload", "Auto Reload", "Reload blades when required")
+AddToggle(Tabs.Combat, "AutoGrabEscape", "Auto Grab Escape", "Attempt to escape titan grabs")
 AddSlider(Tabs.Combat, "SpearSpeed", "Spear Speed", "Spear speed setting", 1, 10, 1)
 
 -- Visuals / ESP
@@ -1246,6 +1267,46 @@ local function LoadNamedProfile(rawName)
     Notify("Named Profiles", "Profile loaded: " .. name, "Success")
     return true
 end
+
+-- Recommended farming preset. This only changes saved UI values; no game automation
+-- is connected in this foundation build.
+local function ApplyRecommendedFarmPreset()
+    local recommended = {
+        AutoStartMission = true,
+        AutoRetryMission = true,
+        AutoSkipCutscene = true,
+        AutoFreeChest = true,
+        AutoPremiumChest = false,
+        MissionStartDelay = 4,
+        MissionDifficulty = "Highest Cleared",
+        AutoFarm = true,
+        SafeFarm = true,
+        MultiHit = true,
+        MultiHitCount = 3,
+        HitDelay = 0.45,
+        PauseBetweenKills = 0.50,
+        PrioritizeBosses = true,
+        AutoReload = true,
+        AutoGrabEscape = false,
+        AutoBladesRefill = true,
+        AutoSpearsRefill = true,
+        AutoSpearFire = false,
+    }
+    for key, value in pairs(recommended) do
+        Settings[key] = value
+    end
+    SyncUIToSettings()
+    SaveConfig(true)
+    Notify("Recommended Preset", "Balanced farming values applied. Gameplay modules are still placeholders in this build.", "Success")
+end
+
+Tabs.Settings:Section({ Title = "Farming Presets", Icon = "zap" })
+Tabs.Settings:Button({
+    Title = "Apply Balanced Farm Preset",
+    Desc = "Mission retry, cutscenes, free chest, boss priority, conservative multi-hit and reload values",
+    AutoSave = false,
+    Callback = ApplyRecommendedFarmPreset,
+})
 
 -- -----------------------------------------------------------------------------
 -- Settings: themes, dashboard, keybinds, and profiles
