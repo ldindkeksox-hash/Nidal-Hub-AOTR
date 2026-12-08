@@ -8,6 +8,8 @@ local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local HttpService = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer
 if not LocalPlayer then
@@ -21,9 +23,9 @@ if _G.NIDAL_HUB_AOTR_LOADED then
 end
 _G.NIDAL_HUB_AOTR_LOADED = true
 
-local SUPPORTED_GAME_PLACE_ID = 13379208636
-if game.PlaceId ~= SUPPORTED_GAME_PLACE_ID then
-    warn("[Nidal Hub AOTR] The current PlaceId differs from the game's main listing. The UI can still open, but no game module is connected in this build.")
+local AOTR_UNIVERSE_ID = 4658598196
+if game.GameId ~= AOTR_UNIVERSE_ID then
+    warn("[Nidal Hub AOTR] The UI can open anywhere, but Auto Hover Farm only runs inside the AOTR universe.")
 end
 
 local WindUI
@@ -106,12 +108,20 @@ local Settings = {
     AutoFarm = false,
     SafeFarm = true,
     MultiHit = false,
-    MultiHitCount = 3,
-    HitDelay = 0.45,
-    PauseBetweenKills = 0.50,
+    MultiHitCount = 1,
+    HitDelay = 0.70,
+    PauseBetweenKills = 0.25,
     PrioritizeBosses = true,
     AutoReload = true,
-    AutoGrabEscape = false,
+    AutoGrabEscape = true,
+    FarmHoverHeight = 140,
+    FarmStrikeSpeed = 400,
+    FarmHitInterval = 0.70,
+    FarmRestHealth = 30,
+    FarmBladeHold = 0.12,
+    FarmStartGap = 55,
+    FarmKeepSegments = 1,
+    MissionMap = "Shiganshina",
 
     AutoBladesRefill = false,
     AutoSpearsRefill = false,
@@ -441,6 +451,769 @@ local function SaveAfterChange()
     end
 end
 
+-- -----------------------------------------------------------------------------
+-- AOTR Auto Hover Farm
+-- Uses the AOTR client's own blade input path; no direct damage remote is sent.
+-- It approaches the nape from an elevated angle and retreats high after each cut.
+-- -----------------------------------------------------------------------------
+
+local FarmController = (function()
+    local Farm = {
+        Active = false, Generation = 0, Status = "OFF", HitCount = 0,
+        Grabbed = false, GrabStartedAt = 0, GrabLastSent = 0,
+        LastSwingAt = -math.huge, LastRetryAt = -math.huge, LastMissionStartAt = -math.huge,
+        AgentSequence = 0, AgentToken = nil, AgentMailbox = nil, AgentActor = nil, AgentCharacter = nil,
+        RemoteEvent = nil, RemoteConnection = nil, CollisionOriginal = {},
+        Cooldowns = setmetatable({}, { __mode = "k" }),
+        ApproachTries = setmetatable({}, { __mode = "k" }),
+    }
+
+    local UNIVERSE_ID = 4658598196
+    local APPROACH_SIDES = {
+        function(back, right) return (back * 0.82 + Vector3.new(0, 0.57, 0)).Unit end,
+        function(back, right) return (back * 0.30 + Vector3.new(0, 0.95, 0)).Unit end,
+        function(back, right) return (back * 0.70 + right * 0.60 + Vector3.new(0, 0.40, 0)).Unit end,
+        function(back, right) return (back * 0.70 - right * 0.60 + Vector3.new(0, 0.40, 0)).Unit end,
+    }
+
+    local AGENT_TEMPLATE = [==[
+local Players = game:GetService("Players")
+local player = Players.LocalPlayer
+local mailbox = player and player:FindFirstChildOfClass("PlayerScripts")
+if not mailbox then return end
+
+local environment = (type(getgenv) == "function" and getgenv()) or _G
+local oldAgent = environment.__NIDAL_AOTR_AGENT
+if oldAgent and type(oldAgent.Disconnect) == "function" then
+    pcall(function() oldAgent:Disconnect() end)
+end
+
+local token = "__TOKEN__"
+local holdTime = __HOLD__
+local commandConnection
+local stopConnection
+local busy = false
+local cachedHost
+
+local function findHost()
+    if cachedHost and type(rawget(cachedHost, "Modules")) == "table"
+        and type(rawget(cachedHost, "Cache")) == "table"
+        and cachedHost.Cache.Character == player.Character then
+        return cachedHost
+    end
+
+    cachedHost = nil
+    if type(getgc) ~= "function" then return nil end
+    local ok, objects = pcall(getgc, true)
+    if not ok or type(objects) ~= "table" then return nil end
+
+    for _, candidate in ipairs(objects) do
+        if type(candidate) == "table" then
+            local modules = rawget(candidate, "Modules")
+            local cache = rawget(candidate, "Cache")
+            local loadout = rawget(candidate, "Loadout")
+            if type(modules) == "table" and type(cache) == "table"
+                and type(loadout) == "table" and cache.Character == player.Character then
+                cachedHost = candidate
+                return candidate
+            end
+        end
+    end
+    return nil
+end
+
+local function cleanup()
+    if commandConnection then pcall(function() commandConnection:Disconnect() end) end
+    if stopConnection then pcall(function() stopConnection:Disconnect() end) end
+    commandConnection, stopConnection = nil, nil
+    environment.__NIDAL_AOTR_AGENT = nil
+end
+
+commandConnection = mailbox:GetAttributeChangedSignal("NIDAL_AOTR_CMD"):Connect(function()
+    local command = mailbox:GetAttribute("NIDAL_AOTR_CMD")
+    if type(command) ~= "number" or busy then return end
+    busy = true
+
+    local function reply(state)
+        pcall(function()
+            mailbox:SetAttribute("NIDAL_AOTR_STATE", tostring(command) .. ":" .. tostring(state))
+        end)
+    end
+
+    local ok, reason = pcall(function()
+        local host = findHost()
+        if not host then reply("nohost"); return end
+
+        local modules = host.Modules
+        local variables = host.Cache and host.Cache.Variables
+        local character = host.Cache and host.Cache.Character
+        local root = character and (character.PrimaryPart or character:FindFirstChild("HumanoidRootPart"))
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local slash = variables and variables.Slash
+
+        if not (root and humanoid and slash and modules.ODMG
+            and type(modules.ODMG.M1) == "function"
+            and modules.Input and type(modules.Input.Slash) == "function") then
+            reply("unsupported")
+            return
+        end
+
+        if slash.Slashing == true and slash.Released == true then
+            slash.Slashing, slash.Holding, slash.Released = false, false, false
+            if modules.Effects and type(modules.Effects.Slash) == "function" then
+                pcall(modules.Effects.Slash, host, false, true)
+            end
+        end
+
+        local started = os.clock()
+        while (slash.Slashing or slash.Cooldown or host.Invoked
+            or variables.Reload or variables.Full_Reload) and os.clock() - started < 1.5 do
+            task.wait()
+        end
+
+        slash.Combo = 0
+        modules.ODMG.M1(host, false)
+        if slash.Slashing ~= true then
+            reply("busy")
+            return
+        end
+
+        task.wait(holdTime)
+        modules.Input.Slash(host, root, humanoid)
+        reply("released")
+    end)
+
+    if not ok then reply("error:" .. tostring(reason)) end
+    busy = false
+end)
+
+stopConnection = mailbox:GetAttributeChangedSignal("NIDAL_AOTR_STOP"):Connect(function()
+    if mailbox:GetAttribute("NIDAL_AOTR_STOP") == token then cleanup() end
+end)
+
+local host = findHost()
+mailbox:SetAttribute("NIDAL_AOTR_AGENT", host and token or "nohost")
+environment.__NIDAL_AOTR_AGENT = { Disconnect = cleanup }
+]==]
+
+    local function setStatus(message)
+        Farm.Status = tostring(message or "")
+        local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        local screen = playerGui and playerGui:FindFirstChild("NidalHubAOTRDashboard")
+        local panel = screen and screen:FindFirstChild("Dashboard")
+        local status = panel and panel:FindFirstChild("Status")
+        if status then status.Text = "AUTO HOVER FARM: " .. string.upper(Farm.Status) end
+    end
+
+    local function getRemotes()
+        local assets = ReplicatedStorage:FindFirstChild("Assets")
+        local folder = assets and assets:FindFirstChild("Remotes")
+        if not folder then return nil, nil end
+        return folder:FindFirstChild("POST"), folder:FindFirstChild("GET")
+    end
+
+    local function invokeGet(moduleName, functionName, ...)
+        local _, getRemote = getRemotes()
+        if not getRemote or not getRemote:IsA("RemoteFunction") then
+            return false, "AOTR GET remote not found"
+        end
+        local args = table.pack(...)
+        local packed = table.pack(pcall(function()
+            return getRemote:InvokeServer(moduleName, functionName, table.unpack(args, 1, args.n))
+        end))
+        if not packed[1] then return false, tostring(packed[2]) end
+        return true, packed[2]
+    end
+
+    local function firePost(moduleName, functionName, ...)
+        local postRemote = getRemotes()
+        if not postRemote or not postRemote:IsA("RemoteEvent") then return false end
+        local args = table.pack(...)
+        return pcall(function()
+            postRemote:FireServer(moduleName, functionName, table.unpack(args, 1, args.n))
+        end)
+    end
+
+    local function ensureRemoteListener()
+        local postRemote = getRemotes()
+        if not postRemote or Farm.RemoteEvent == postRemote then return end
+        if Farm.RemoteConnection then
+            pcall(function() Farm.RemoteConnection:Disconnect() end)
+            Farm.RemoteConnection = nil
+        end
+        Farm.RemoteEvent = postRemote
+        Farm.RemoteConnection = postRemote.OnClientEvent:Connect(function(moduleName, functionName, what)
+            if moduleName == "Titans" and functionName == "Grab_Event" then
+                if what == "Start" then
+                    Farm.Grabbed = true
+                    Farm.GrabStartedAt = os.clock()
+                    Farm.GrabLastSent = 0
+                elseif what == nil then
+                    Farm.Grabbed = false
+                end
+            elseif moduleName == "ODMG" and (functionName == "Escaping" or functionName == "Fling") then
+                Farm.Grabbed = false
+            elseif moduleName == "Zones" and functionName == "Damage_Check" and type(what) == "number" and what > 0 then
+                Farm.HitCount += 1
+            end
+        end)
+    end
+
+    local function getCharacter()
+        local character = LocalPlayer.Character
+        if not character then return nil, nil, nil end
+        local root = character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+        return character, humanoid, root
+    end
+
+    local function getNape(titan)
+        local hitboxes = titan and titan:FindFirstChild("Hitboxes")
+        local hit = hitboxes and hitboxes:FindFirstChild("Hit")
+        local nape = hit and hit:FindFirstChild("Nape")
+        if nape and nape:IsA("BasePart") then return nape end
+        return nil
+    end
+
+    local function isDead(titan)
+        if not titan or not titan.Parent or titan:GetAttribute("Dead") == true then return true end
+        local humanoid = titan:FindFirstChildOfClass("Humanoid")
+        return humanoid ~= nil and humanoid.Health <= 0
+    end
+
+    local function getTitans()
+        local folder = Workspace:FindFirstChild("Titans")
+        local list = {}
+        if not folder then return list end
+        for _, titan in ipairs(folder:GetChildren()) do
+            if not isDead(titan) and titan:FindFirstChild("HumanoidRootPart") and getNape(titan) then
+                table.insert(list, titan)
+            end
+        end
+        return list
+    end
+
+    local function pickTitan(origin)
+        local best, bestDistance = nil, math.huge
+        local now = os.clock()
+        for titan, untilWhen in pairs(Farm.Cooldowns) do
+            if untilWhen <= now or not titan.Parent then Farm.Cooldowns[titan] = nil end
+        end
+        for _, titan in ipairs(getTitans()) do
+            if not Farm.Cooldowns[titan] then
+                local root = titan:FindFirstChild("HumanoidRootPart")
+                local distance = root and (root.Position - origin).Magnitude or math.huge
+                if distance < bestDistance then best, bestDistance = titan, distance end
+            end
+        end
+        if not best then
+            for _, titan in ipairs(getTitans()) do
+                local root = titan:FindFirstChild("HumanoidRootPart")
+                local distance = root and (root.Position - origin).Magnitude or math.huge
+                if distance < bestDistance then best, bestDistance = titan, distance end
+            end
+        end
+        return best
+    end
+
+    local function setCharacterCollision(enabled)
+        local character = LocalPlayer.Character
+        if enabled then
+            for part, original in pairs(Farm.CollisionOriginal) do
+                if part and part.Parent then part.CanCollide = original end
+            end
+            table.clear(Farm.CollisionOriginal)
+            return
+        end
+        if not Settings.SafeFarm then return end
+        if not character then return end
+        for _, part in ipairs(character:GetDescendants()) do
+            if part:IsA("BasePart") and part.CanCollide and Farm.CollisionOriginal[part] == nil then
+                Farm.CollisionOriginal[part] = part.CanCollide
+                part.CanCollide = false
+            end
+        end
+    end
+
+    local function placeCharacter(root, cframe, velocity)
+        if not (root and root.Parent) then return end
+        root.CFrame = cframe
+        root.AssemblyLinearVelocity = velocity or Vector3.zero
+    end
+
+    local function perchPosition()
+        local points = Workspace:FindFirstChild("Points")
+        local main = points and points:FindFirstChild("Main")
+        local _, _, root = getCharacter()
+        local base = main and main:IsA("BasePart") and main.Position or (root and root.Position) or Vector3.zero
+        return CFrame.new(base + Vector3.new(0, math.max(120, tonumber(Settings.FarmHoverHeight) or 140), 0))
+    end
+
+    local function holdAt(root, position, duration)
+        local untilWhen = os.clock() + duration
+        while Farm.Active and os.clock() < untilWhen do
+            placeCharacter(root, position)
+            RunService.Heartbeat:Wait()
+            local _, _, currentRoot = getCharacter()
+            if currentRoot then root = currentRoot end
+        end
+    end
+
+    local function ensureActorAgent()
+        local character = LocalPlayer.Character
+        local mailbox = LocalPlayer:FindFirstChildOfClass("PlayerScripts")
+        if not (character and mailbox) then return false, "Character or PlayerScripts missing" end
+        if type(getactors) ~= "function" or type(run_on_actor) ~= "function" then
+            return false, "Executor needs getactors() and run_on_actor() for AOTR blade input"
+        end
+        if Farm.AgentCharacter == character and Farm.AgentMailbox == mailbox
+            and mailbox:GetAttribute("NIDAL_AOTR_AGENT") == Farm.AgentToken then
+            return true
+        end
+
+        local actorsOk, actors = pcall(getactors)
+        if not actorsOk or type(actors) ~= "table" then return false, "Could not enumerate the character Actor" end
+        local actor
+        for _, candidate in ipairs(actors) do
+            if typeof(candidate) == "Instance" and candidate:IsDescendantOf(character) then
+                actor = candidate
+                break
+            end
+        end
+        if not actor then return false, "AOTR character Actor not found; wait until the mission loads" end
+
+        Farm.AgentSequence += 1
+        local token = "nidal-aotr-" .. tostring(LocalPlayer.UserId) .. "-" .. tostring(Farm.AgentSequence)
+        Farm.AgentToken, Farm.AgentCharacter, Farm.AgentMailbox, Farm.AgentActor = token, character, mailbox, actor
+        pcall(function()
+            mailbox:SetAttribute("NIDAL_AOTR_AGENT", nil)
+            mailbox:SetAttribute("NIDAL_AOTR_STOP", "")
+        end)
+
+        local code = AGENT_TEMPLATE:gsub("__TOKEN__", token)
+            :gsub("__HOLD__", tostring(math.clamp(tonumber(Settings.FarmBladeHold) or 0.12, 0.05, 0.30)))
+        local runOk, runError = pcall(run_on_actor, actor, code)
+        if not runOk then
+            Farm.AgentCharacter, Farm.AgentMailbox, Farm.AgentActor = nil, nil, nil
+            return false, "run_on_actor failed: " .. tostring(runError)
+        end
+
+        local started = os.clock()
+        while Farm.Active and os.clock() - started < 4 do
+            local state = mailbox:GetAttribute("NIDAL_AOTR_AGENT")
+            if state == token then return true end
+            if state == "nohost" then return false, "AOTR client modules are not ready" end
+            task.wait(0.05)
+        end
+        return false, "No response from the AOTR client Actor"
+    end
+
+    local function requestBladeSwing()
+        local ready, reason = ensureActorAgent()
+        if not ready then return false, reason end
+        local mailbox = Farm.AgentMailbox
+        Farm.AgentSequence += 1
+        local sequence = Farm.AgentSequence
+        mailbox:SetAttribute("NIDAL_AOTR_STATE", "")
+        mailbox:SetAttribute("NIDAL_AOTR_CMD", sequence)
+
+        local started = os.clock()
+        while Farm.Active and os.clock() - started < 3 do
+            local state = mailbox:GetAttribute("NIDAL_AOTR_STATE")
+            if type(state) == "string" then
+                local id, result = string.match(state, "^(%d+):(.+)$")
+                if tonumber(id) == sequence then
+                    if result == "released" then return true end
+                    return false, result
+                end
+            end
+            task.wait(0.03)
+        end
+        return false, "AOTR blade input timed out"
+    end
+
+    local function bladeInventory()
+        local character = LocalPlayer.Character
+        local rig = character and character:FindFirstChild("Rig_" .. character.Name)
+        local hand = rig and rig:FindFirstChild("LeftHand")
+        if not hand then return nil, nil end
+        local segments, spareSets = 0, 0
+        for index = 1, 7 do
+            local blade = hand:FindFirstChild("Blade_" .. index)
+            if blade and blade:GetAttribute("Broken") == nil then segments += 1 end
+        end
+        for index = 1, 3 do
+            local spare = rig:FindFirstChild("Left_" .. index, true)
+            if spare and spare:GetAttribute("Used") == nil then spareSets += 1 end
+        end
+        return segments, spareSets
+    end
+
+    local function reloadBlades()
+        local segments = bladeInventory()
+        if segments == nil then return false, "Blade rig not available" end
+        if segments > 0 then invokeGet("Blades", "Drop") end
+        local ok, response = invokeGet("Blades", "Reload")
+        task.wait(0.45)
+        local current = bladeInventory()
+        if (current and current >= 6) or (ok and response == true) then
+            setStatus("Reloaded blades")
+            return true
+        end
+        return false, "Blade reload was not confirmed"
+    end
+
+    local function refillAtNearestTank()
+        local _, _, root = getCharacter()
+        if not root then return false, "Character root missing" end
+        local nearest, nearestDistance
+        for _, item in ipairs(Workspace:GetDescendants()) do
+            if item.Name == "Refill" and item:IsA("BasePart") then
+                local distance = (item.Position - root.Position).Magnitude
+                if not nearestDistance or distance < nearestDistance then
+                    nearest, nearestDistance = item, distance
+                end
+            end
+        end
+        if not nearest then return false, "No refill station found" end
+
+        local refillPosition = CFrame.new(nearest.Position + Vector3.new(0, 3, 0))
+        holdAt(root, refillPosition, 0.35)
+        firePost("Attacks", "Reload", nearest)
+        setStatus("Refilling at station")
+        local started = os.clock()
+        while Farm.Active and os.clock() - started < 7 do
+            if Farm.Grabbed then return false, "Grabbed during refill" end
+            holdAt(root, refillPosition, 0.2)
+            local segments, sets = bladeInventory()
+            if segments and segments >= 6 and sets and sets >= 2 then return true end
+        end
+        return false, "Refill did not complete"
+    end
+
+    local function escapeGrab()
+        if not Farm.Grabbed or not Settings.AutoGrabEscape then return false end
+        local now = os.clock()
+        if now - Farm.GrabStartedAt < 0.30 or now - Farm.GrabLastSent < 0.50 then return false end
+        if now - Farm.GrabStartedAt > 8 then
+            Farm.Grabbed = false
+            return false
+        end
+        Farm.GrabLastSent = now
+        firePost("Attacks", "Slash_Escape")
+        setStatus("Escaping titan grab")
+        return true
+    end
+
+    local function missionIsOver()
+        if Workspace:GetAttribute("Rewarded") == true then return true end
+        local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        local interface = playerGui and playerGui:FindFirstChild("Interface")
+        local rewards = interface and interface:FindFirstChild("Rewards")
+        return rewards ~= nil and rewards.Visible == true
+    end
+
+    local function createMission()
+        if os.clock() - Farm.LastMissionStartAt < 8 then return false end
+        Farm.LastMissionStartAt = os.clock()
+        local mapName = Settings.MissionMap == "Shiganshina" and "Shiganshina" or "Shiganshina"
+        local difficultyList = { "Freedom", "Aberrant", "Severe", "Hard", "Normal", "Easy" }
+        if Settings.MissionDifficulty ~= "Highest Cleared" then
+            difficultyList = { tostring(Settings.MissionDifficulty) }
+        end
+
+        setStatus("Creating " .. mapName .. " Skirmish")
+        local created = false
+        for _, difficulty in ipairs(difficultyList) do
+            if not Farm.Active then return false end
+            local ok, result = invokeGet("S_Missions", "Create", {
+                Name = mapName,
+                Type = "Missions",
+                Difficulty = difficulty,
+                Objective = "Skirmish",
+            })
+            if ok and result ~= nil then
+                created = true
+                break
+            end
+            task.wait(0.25)
+        end
+
+        if not created then
+            setStatus("Mission creation refused; start a Skirmish manually")
+            return false
+        end
+
+        task.wait(math.clamp(tonumber(Settings.MissionStartDelay) or 4, 1, 15))
+        local startedOk, result = invokeGet("S_Missions", "Start")
+        if startedOk and result ~= nil then
+            setStatus("Mission start requested")
+            return true
+        end
+        setStatus("Mission created; press Start in lobby")
+        return false
+    end
+
+    local function retryMission()
+        if not Settings.AutoRetryMission or os.clock() - Farm.LastRetryAt < 12 then return false end
+        Farm.LastRetryAt = os.clock()
+        setStatus("Requesting mission retry")
+        local ok, result = invokeGet("Functions", "Retry", "Add")
+        if ok and result ~= nil then return true end
+        setStatus("Retry was not confirmed")
+        return false
+    end
+
+    local function retreatToSafeHeight(root, seconds)
+        setStatus("Hovering above titan reach")
+        holdAt(root, perchPosition(), seconds)
+    end
+
+    local function strike(titan)
+        local _, humanoid, root = getCharacter()
+        local nape = getNape(titan)
+        local titanRoot = titan and titan:FindFirstChild("HumanoidRootPart")
+        if not (root and humanoid and nape and titanRoot) then return false, "target disappeared" end
+
+        local interval = math.clamp(tonumber(Settings.FarmHitInterval) or 0.70, 0.40, 1.50)
+        local waitFor = Farm.LastSwingAt + interval - os.clock()
+        if waitFor > 0 then
+            retreatToSafeHeight(root, math.min(waitFor, 1.2))
+            _, humanoid, root = getCharacter()
+            if not root then return false, "character root missing" end
+        end
+
+        local attempt = Farm.ApproachTries[titan] or 1
+        local side = APPROACH_SIDES[((attempt - 1) % #APPROACH_SIDES) + 1]
+        local back = -titanRoot.CFrame.LookVector
+        local way = side(back, titanRoot.CFrame.RightVector)
+        local localWay = nape.CFrame:VectorToObjectSpace(way)
+        local reach = math.abs(localWay.X) * nape.Size.X / 2
+            + math.abs(localWay.Y) * nape.Size.Y / 2
+            + math.abs(localWay.Z) * nape.Size.Z / 2
+        local hitbox = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Hitbox")
+        local front = 5
+        if hitbox and hitbox:IsA("BasePart") then
+            local offset = root.CFrame:ToObjectSpace(hitbox.CFrame).Position
+            front = math.clamp(-offset.Z + hitbox.Size.Z / 2, 1, 14)
+        end
+
+        local gap = math.clamp(tonumber(Settings.FarmStartGap) or 55, 30, 80)
+        local approach = CFrame.lookAt(nape.Position + way * (reach + front + gap), nape.Position)
+        setCharacterCollision(false)
+        placeCharacter(root, approach)
+
+        local swingOk, swingReason = requestBladeSwing()
+        if not swingOk then return false, swingReason end
+        Farm.LastSwingAt = os.clock()
+
+        local hitBefore = Farm.HitCount
+        local speed = math.clamp(tonumber(Settings.FarmStrikeSpeed) or 400, 250, 600)
+        local runWindow = math.min(gap / speed + 0.25, 0.55)
+        local travelStarted = os.clock()
+
+        while Farm.Active and os.clock() - travelStarted < runWindow do
+            _, humanoid, root = getCharacter()
+            nape = getNape(titan)
+            if not (root and nape and nape.Parent) or Farm.Grabbed or isDead(titan) then break end
+            local delta = nape.Position - root.Position
+            if delta.Magnitude < 3 then break end
+            local direction = delta.Unit
+            placeCharacter(root, CFrame.lookAt(root.Position, root.Position + direction), direction * speed)
+            RunService.Heartbeat:Wait()
+        end
+
+        _, humanoid, root = getCharacter()
+        nape = getNape(titan)
+        if root and nape and nape.Parent and not Farm.Grabbed then
+            local height = math.clamp(tonumber(Settings.FarmHoverHeight) or 140, 80, 240)
+            local safeUntil = os.clock() + 0.22
+            while Farm.Active and os.clock() < safeUntil and nape.Parent and not Farm.Grabbed do
+                placeCharacter(root, CFrame.new(nape.Position + Vector3.new(0, height, 0)))
+                RunService.Heartbeat:Wait()
+            end
+        end
+
+        if isDead(titan) then
+            Farm.ApproachTries[titan] = nil
+            Farm.Cooldowns[titan] = nil
+            return true, "killed"
+        end
+        if Farm.Grabbed then return false, "grabbed" end
+        if Farm.HitCount > hitBefore then
+            Farm.ApproachTries[titan] = 1
+            Farm.Cooldowns[titan] = nil
+            return false, "hit landed; repeating nape"
+        end
+
+        Farm.ApproachTries[titan] = attempt + 1
+        Farm.Cooldowns[titan] = os.clock() + 0.8
+        return false, "missed; changing angle"
+    end
+
+    local function farmStep()
+        if not Farm.Active then return 0.2 end
+        if game.GameId ~= UNIVERSE_ID then
+            setStatus("Wrong Roblox experience")
+            return 2
+        end
+
+        local character, humanoid, root = getCharacter()
+        if not (character and humanoid and root) then
+            setStatus("Waiting for character")
+            return 0.4
+        end
+        ensureRemoteListener()
+
+        if missionIsOver() then
+            setCharacterCollision(true)
+            if Settings.AutoRetryMission then
+                retryMission()
+            else
+                setStatus("Mission complete; enable Auto Retry or stop farm")
+            end
+            return 1
+        end
+
+        local titanFolder = Workspace:FindFirstChild("Titans")
+        if not titanFolder then
+            setCharacterCollision(true)
+            local mapName = Workspace:GetAttribute("Map")
+            if mapName == "Trade" then
+                setStatus("Leave Trade Hub to start missions")
+            elseif Settings.AutoStartMission then
+                createMission()
+            else
+                setStatus("Join a Skirmish or enable Auto Start Mission")
+            end
+            return 1
+        end
+
+        if humanoid.Health <= 0 then
+            setStatus("Waiting for respawn")
+            return 0.5
+        end
+        if Farm.Grabbed then
+            escapeGrab()
+            return 0.12
+        end
+        if Settings.SafeFarm then setCharacterCollision(false) end
+
+        local restPercent = math.clamp(tonumber(Settings.FarmRestHealth) or 30, 5, 80) / 100
+        if humanoid.Health < humanoid.MaxHealth * restPercent then
+            retreatToSafeHeight(root, 0.8)
+            return 0.15
+        end
+
+        local segments, spareSets = bladeInventory()
+        if segments ~= nil and segments <= math.clamp(tonumber(Settings.FarmKeepSegments) or 1, 0, 3) then
+            if Settings.AutoReload and spareSets and spareSets > 0 then
+                setStatus("Reloading blades before the final segment")
+                reloadBlades()
+                return 0.4
+            elseif Settings.AutoBladesRefill then
+                refillAtNearestTank()
+                return 0.4
+            elseif segments <= 0 then
+                retreatToSafeHeight(root, 1)
+                setStatus("Out of blades; enable Auto Reload")
+                return 0.5
+            end
+        end
+
+        local target = pickTitan(root.Position)
+        if not target then
+            retreatToSafeHeight(root, 0.25)
+            setStatus("No living titans; waiting")
+            return 0.2
+        end
+
+        setStatus("Hunting nape: " .. tostring(target.Name))
+        local killed, result = strike(target)
+        if killed then
+            setStatus("Titan eliminated; selecting next target")
+            return math.max(0.05, tonumber(Settings.PauseBetweenKills) or 0.25)
+        elseif result == "missed; changing angle" then
+            setStatus("Missed nape; changing approach angle")
+            return 0.1
+        elseif result == "hit landed; repeating nape" then
+            setStatus("Hit confirmed; finishing titan")
+            return 0.1
+        elseif result == "grabbed" then
+            setStatus("Grabbed; attempting escape")
+            return 0.1
+        end
+        setStatus("Retrying target: " .. tostring(result))
+        return 0.25
+    end
+
+    local function stopAgent()
+        if Farm.AgentMailbox and Farm.AgentToken then
+            pcall(function()
+                Farm.AgentMailbox:SetAttribute("NIDAL_AOTR_STOP", Farm.AgentToken)
+            end)
+        end
+        Farm.AgentToken, Farm.AgentMailbox, Farm.AgentActor, Farm.AgentCharacter = nil, nil, nil, nil
+    end
+
+    local function stopInternal(reason)
+        Farm.Active = false
+        Farm.Generation += 1
+        stopAgent()
+        setCharacterCollision(true)
+        setStatus(reason or "OFF")
+    end
+
+    function Farm.SetEnabled(enabled)
+        enabled = enabled == true
+        Settings.AutoFarm = enabled
+        if not enabled then
+            stopInternal("OFF")
+            SaveAfterChange()
+            return true
+        end
+
+        if Farm.Active then return true end
+        if game.GameId ~= UNIVERSE_ID then
+            Settings.AutoFarm = false
+            setStatus("Wrong Roblox experience")
+            Notify("Auto Hover Farm", "This farm only supports Attack on Titan Revolution.", "Error")
+            return false
+        end
+        if type(getactors) ~= "function" or type(run_on_actor) ~= "function" then
+            Settings.AutoFarm = false
+            setStatus("Executor missing Actor support")
+            Notify("Auto Hover Farm", "Your executor must support getactors() and run_on_actor() to use AOTR's blade input. The farm was not started.", "Error")
+            return false
+        end
+
+        Farm.Active = true
+        Farm.Generation += 1
+        local generation = Farm.Generation
+        setStatus("STARTING")
+        SaveAfterChange()
+        task.spawn(function()
+            while Farm.Active and Farm.Generation == generation do
+                local ok, delay = pcall(farmStep)
+                if not ok then
+                    setStatus("Paused after error: " .. tostring(delay))
+                    delay = 1
+                end
+                task.wait(math.clamp(tonumber(delay) or 0.25, 0.05, 2))
+            end
+            if Farm.Generation == generation then stopInternal("OFF") end
+        end)
+        return true
+    end
+
+    function Farm.Stop(reason)
+        stopInternal(reason or "OFF")
+    end
+
+    return Farm
+end)()
+
+
 local function AddPreviewNotice(tab, title)
     tab:Section({
         Title = title,
@@ -456,15 +1229,19 @@ local function AddPreviewNotice(tab, title)
     })
 end
 
-local function AddToggle(tab, key, title, description)
+local function AddToggle(tab, key, title, description, onChanged, connected)
     local widget = tab:Toggle({
         Title = title,
-        Desc = description .. " | UI placeholder in this build",
+        Desc = description .. (connected and "" or " | UI placeholder in this build"),
         Value = Settings[key] == true,
         AutoSave = false,
         Callback = function(value)
             Settings[key] = value == true
             SaveAfterChange()
+            if onChanged then
+                local ok, err = pcall(onChanged, value == true)
+                if not ok then Notify(title, "Option error: " .. tostring(err), "Error") end
+            end
         end,
     })
     UI[key] = widget
@@ -565,19 +1342,65 @@ Tabs.Home:Button({
 })
 
 -- Missions
-AddPreviewNotice(Tabs.Missions, "MISSION AUTOMATION")
-AddToggle(Tabs.Missions, "AutoStartMission", "Auto Start Mission", "Starts a selected mission automatically")
-AddToggle(Tabs.Missions, "AutoRetryMission", "Auto Retry", "Retries a mission after it ends")
+Tabs.Missions:Section({ Title = "MISSION AUTOMATION", Icon = "target" })
+AddToggle(Tabs.Missions, "AutoStartMission", "Auto Start Shiganshina Skirmish", "Creates and starts a Shiganshina Skirmish when the lobby is detected", nil, true)
+AddToggle(Tabs.Missions, "AutoRetryMission", "Auto Retry", "Requests the same mission again after the reward screen appears", nil, true)
 AddToggle(Tabs.Missions, "AutoSkipCutscene", "Auto Skip Cutscene", "Skips mission cutscenes where supported")
 AddToggle(Tabs.Missions, "AutoFreeChest", "Auto Free Chest", "Collects the free mission chest where available")
 AddToggle(Tabs.Missions, "AutoPremiumChest", "Auto Premium Chest", "Claims premium rewards only when eligible")
 AddInput(Tabs.Missions, "MissionName", "Mission Name", "Optional mission name filter", "Leave empty for any mission")
-AddSlider(Tabs.Missions, "MissionStartDelay", "Start Delay", "Delay before starting the next mission", 0, 15, 1)
-AddDropdown(Tabs.Missions, "MissionDifficulty", "Difficulty Target", "Recommended progression target; no difficulty automation is connected yet", { "Highest Cleared", "Normal", "Hard", "Severe", "Aberrant", "Freedom" })
-AddToggle(Tabs.Missions, "AutoFarm", "Auto Farm", "Farm mission objectives; configuration only in this build")
-AddToggle(Tabs.Missions, "SafeFarm", "Safe Farm Mode", "Prefer conservative movement and a pause between kills")
-AddToggle(Tabs.Missions, "PrioritizeBosses", "Prioritize Boss Titans", "Handle boss objectives before regular titans")
-AddSlider(Tabs.Missions, "PauseBetweenKills", "Pause Between Kills", "Small pause to reduce rushed target switching", 0, 2, 0.05)
+AddSlider(Tabs.Missions, "MissionStartDelay", "Start Delay", "Delay before the next Shiganshina Skirmish start request", 0, 15, 1)
+AddDropdown(Tabs.Missions, "MissionDifficulty", "Difficulty Target", "Choose the difficulty to request", { "Highest Cleared", "Easy", "Normal", "Hard", "Severe", "Aberrant", "Freedom" })
+UI["MissionMap"] = Tabs.Missions:Dropdown({
+    Title = "Mission Map",
+    Desc = "Shiganshina is the only map enabled in this first farm implementation",
+    Values = { "Shiganshina" },
+    Value = Settings.MissionMap,
+    AutoSave = false,
+    Callback = function(value)
+        if value == "Shiganshina" then Settings.MissionMap = value; SaveAfterChange() end
+    end,
+})
+
+Tabs.Missions:Section({ Title = "AUTO HOVER FARM", Icon = "plane" })
+AddToggle(Tabs.Missions, "AutoFarm", "Auto Hover Farm", "Targets living titans, cuts the nape, then retreats high above the titan", function(enabled)
+    FarmController.SetEnabled(enabled)
+end, true)
+AddToggle(Tabs.Missions, "SafeFarm", "Safe Farm Mode", "Temporarily disables character collision near walls and restores it when stopped", nil, true)
+AddToggle(Tabs.Missions, "PrioritizeBosses", "Prioritize Boss Titans", "Boss priority is reserved for a later mission-objective pass", nil, true)
+Tabs.Missions:Slider({
+    Title = "Hover Height",
+    Desc = "Height above the nape after each strike",
+    Value = { Min = 80, Max = 240, Default = Settings.FarmHoverHeight },
+    Step = 5,
+    AutoSave = false,
+    Callback = function(value)
+        Settings.FarmHoverHeight = math.clamp(tonumber(value) or 140, 80, 240)
+        SaveAfterChange()
+    end,
+})
+Tabs.Missions:Slider({
+    Title = "Rest Below Health",
+    Desc = "Retreat to a high safe spot when health falls below this percentage",
+    Value = { Min = 5, Max = 80, Default = Settings.FarmRestHealth },
+    Step = 5,
+    AutoSave = false,
+    Callback = function(value)
+        Settings.FarmRestHealth = math.clamp(tonumber(value) or 30, 5, 80)
+        SaveAfterChange()
+    end,
+})
+Tabs.Missions:Slider({
+    Title = "Pause Between Kills",
+    Desc = "Pause after a titan is eliminated",
+    Value = { Min = 0, Max = 2, Default = Settings.PauseBetweenKills },
+    Step = 0.05,
+    AutoSave = false,
+    Callback = function(value)
+        Settings.PauseBetweenKills = math.clamp(tonumber(value) or 0.25, 0, 2)
+        SaveAfterChange()
+    end,
+})
 
 -- Combat / ODM
 AddPreviewNotice(Tabs.Combat, "ODM AND TITAN COMBAT")
@@ -585,13 +1408,35 @@ AddToggle(Tabs.Combat, "KillFromAbove", "Kill From Above", "Combat option inspir
 AddToggle(Tabs.Combat, "NapeExtend", "Nape Extend", "Nape interaction option")
 AddToggle(Tabs.Combat, "TitanRipper", "Titan Ripper", "Titan combat option")
 AddToggle(Tabs.Combat, "AutoSpearFire", "Auto Spear Fire", "Automatically fires equipped spears")
-AddToggle(Tabs.Combat, "AutoBladesRefill", "Auto Blades Refill", "Refills blades when they run low")
-AddToggle(Tabs.Combat, "AutoSpearsRefill", "Auto Spears Refill", "Refills spears when they run low")
+AddToggle(Tabs.Combat, "AutoBladesRefill", "Auto Blades Refill", "Refills at the nearest station when spare blade sets are exhausted", nil, true)
+AddToggle(Tabs.Combat, "AutoSpearsRefill", "Auto Spears Refill", "Spear refill is not part of the blade farm route")
 AddToggle(Tabs.Combat, "MultiHit", "Multi Hit", "Multi-target hit option; configuration only in this build")
 AddSlider(Tabs.Combat, "MultiHitCount", "Targets Per Hit", "Conservative starting value; public scripts advertise higher counts but do not verify reliability", 1, 10, 1)
 AddSlider(Tabs.Combat, "HitDelay", "Hit Delay", "Delay between hit cycles", 0.10, 1.00, 0.05)
-AddToggle(Tabs.Combat, "AutoReload", "Auto Reload", "Reload blades when required")
-AddToggle(Tabs.Combat, "AutoGrabEscape", "Auto Grab Escape", "Attempt to escape titan grabs")
+AddToggle(Tabs.Combat, "AutoReload", "Auto Reload", "Reloads blades before the final segment is used", nil, true)
+AddToggle(Tabs.Combat, "AutoGrabEscape", "Auto Grab Escape", "Attempts the game's grab escape action when a grab is detected", nil, true)
+Tabs.Combat:Slider({
+    Title = "Nape Strike Speed",
+    Desc = "Velocity used for the short nape approach",
+    Value = { Min = 250, Max = 600, Default = Settings.FarmStrikeSpeed },
+    Step = 10,
+    AutoSave = false,
+    Callback = function(value)
+        Settings.FarmStrikeSpeed = math.clamp(tonumber(value) or 400, 250, 600)
+        SaveAfterChange()
+    end,
+})
+Tabs.Combat:Slider({
+    Title = "Hit Interval",
+    Desc = "Minimum seconds between blade swing requests",
+    Value = { Min = 0.40, Max = 1.50, Default = Settings.FarmHitInterval },
+    Step = 0.05,
+    AutoSave = false,
+    Callback = function(value)
+        Settings.FarmHitInterval = math.clamp(tonumber(value) or 0.70, 0.40, 1.50)
+        SaveAfterChange()
+    end,
+})
 AddSlider(Tabs.Combat, "SpearSpeed", "Spear Speed", "Spear speed setting", 1, 10, 1)
 
 -- Visuals / ESP
@@ -880,7 +1725,7 @@ local function CreateDashboard()
     status.Position = UDim2.fromOffset(18, 253)
     status.Size = UDim2.new(1, -36, 0, 20)
     status.Font = Enum.Font.GothamBold
-    status.Text = "GAMEPLAY MODULES: NOT CONNECTED YET"
+    status.Text = "AUTO HOVER FARM: OFF"
     status.TextColor3 = Color3.fromRGB(245, 190, 110)
     status.TextSize = 10
     status.TextXAlignment = Enum.TextXAlignment.Left
@@ -1280,10 +2125,18 @@ local function ApplyRecommendedFarmPreset()
         AutoPremiumChest = false,
         MissionStartDelay = 4,
         MissionDifficulty = "Highest Cleared",
+        MissionMap = "Shiganshina",
 
         -- Targeting and combat configuration
         AutoFarm = true,
         SafeFarm = true,
+        FarmHoverHeight = 140,
+        FarmStrikeSpeed = 400,
+        FarmHitInterval = 0.70,
+        FarmRestHealth = 30,
+        FarmBladeHold = 0.12,
+        FarmStartGap = 55,
+        FarmKeepSegments = 1,
         PrioritizeBosses = true,
         MultiHit = true,
         MultiHitCount = 3,
@@ -1319,7 +2172,8 @@ local function ApplyRecommendedFarmPreset()
     end
     SyncUIToSettings()
     SaveConfig(true)
-    Notify("Recommended Preset", "Mission farming profile applied. Gameplay modules are still placeholders in this build.", "Success")
+    FarmController.SetEnabled(Settings.AutoFarm)
+    Notify("Recommended Preset", "Recommended Auto Hover Farm settings applied. Start a Shiganshina Skirmish or enable Auto Start Mission.", "Success")
 end
 
 Tabs.Settings:Section({ Title = "Farming Presets", Icon = "zap" })
@@ -1616,6 +2470,13 @@ task.spawn(function()
     end
 end)
 
+task.spawn(function()
+    task.wait(1.25)
+    if Settings.AutoFarm then
+        FarmController.SetEnabled(true)
+    end
+end)
+
 WindUI:OnThemeChange(function()
     if Dashboard.ApplyTheme then
         Dashboard.ApplyTheme()
@@ -1624,6 +2485,7 @@ end)
 
 if Window.OnDestroy then
     Window:OnDestroy(function()
+        FarmController.Stop("STOPPED")
         if Dashboard.ScreenGui and Dashboard.ScreenGui.Parent then
             Dashboard.ScreenGui:Destroy()
         end
