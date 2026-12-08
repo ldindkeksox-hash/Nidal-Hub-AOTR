@@ -1,8 +1,8 @@
 -- NIDAL HUB // ATTACK ON TITAN REVOLUTION
--- First UI foundation build (gameplay modules are intentionally not connected yet).
+-- Nidal Hub AOTR with an initial Shiganshina Skirmish Auto Hover Farm module.
 -- UI dependency: https://raw.githubusercontent.com/ldindkeksox-hash/UI/main/ui.lua
 
-print("[Nidal Hub AOTR] Starting UI foundation...")
+print("[Nidal Hub AOTR] Starting...")
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -1220,11 +1220,11 @@ local function AddPreviewNotice(tab, title)
         Icon = "info",
     })
     tab:Button({
-        Title = "UI foundation build",
-        Desc = "The AOTR gameplay module is not connected in this first build. These controls are layout placeholders only.",
+        Title = "Option Status",
+        Desc = "Some controls on this tab are still previews. Connected actions are identified in their descriptions.",
         AutoSave = false,
         Callback = function()
-            Notify("AOTR module", "This control is part of the menu layout. Its in-game action has not been implemented yet.", "Info")
+            Notify("Option Status", "The Auto Hover Farm currently targets one titan at a time in Shiganshina Skirmish. Raids, Waves and true multi-hit are not connected.", "Info")
         end,
     })
 end
@@ -1328,7 +1328,7 @@ Tabs.Home:Button({
 })
 Tabs.Home:Button({
     Title = "Open Missions",
-    Desc = "Mission-related controls planned for the next integration stage",
+    Desc = "Auto-start, retry and the Shiganshina Auto Hover Farm are available here",
     Callback = function()
         Window:SelectTab(Tabs.Missions.Index)
     end,
@@ -1410,8 +1410,8 @@ AddToggle(Tabs.Combat, "TitanRipper", "Titan Ripper", "Titan combat option")
 AddToggle(Tabs.Combat, "AutoSpearFire", "Auto Spear Fire", "Automatically fires equipped spears")
 AddToggle(Tabs.Combat, "AutoBladesRefill", "Auto Blades Refill", "Refills at the nearest station when spare blade sets are exhausted", nil, true)
 AddToggle(Tabs.Combat, "AutoSpearsRefill", "Auto Spears Refill", "Spear refill is not part of the blade farm route")
-AddToggle(Tabs.Combat, "MultiHit", "Multi Hit", "Multi-target hit option; configuration only in this build")
-AddSlider(Tabs.Combat, "MultiHitCount", "Targets Per Hit", "Conservative starting value; public scripts advertise higher counts but do not verify reliability", 1, 10, 1)
+AddToggle(Tabs.Combat, "MultiHit", "Multi Hit (Preview)", "Not connected: Auto Hover Farm attacks one titan nape at a time")
+AddSlider(Tabs.Combat, "MultiHitCount", "Targets Per Hit (Preview)", "Not connected: the farm currently selects one titan at a time", 1, 1, 1)
 AddSlider(Tabs.Combat, "HitDelay", "Hit Delay", "Delay between hit cycles", 0.10, 1.00, 0.05)
 AddToggle(Tabs.Combat, "AutoReload", "Auto Reload", "Reloads blades before the final segment is used", nil, true)
 AddToggle(Tabs.Combat, "AutoGrabEscape", "Auto Grab Escape", "Attempts the game's grab escape action when a grab is detected", nil, true)
@@ -1527,11 +1527,11 @@ Tabs.Guides:Button({
 
 Tabs.Guides:Section({ Title = "Account Safety", Icon = "shield-check" })
 Tabs.Guides:Button({
-    Title = "AutoFarm / Auto-Mission / Remote Multi-Hit",
-    Desc = "No exploit automation or anti-cheat bypass is included. 'Undetected' claims from script uploaders are not guarantees.",
+    Title = "Auto Hover Farm status",
+    Desc = "Initial farm support is limited to one titan at a time in Shiganshina Skirmish. Multi-hit, Raids and Waves are not implemented.",
     AutoSave = false,
     Callback = function()
-        Notify("Account Safety", "Keep external automation and remote manipulation disabled. Roblox prohibits exploits and modified clients can lead to account restrictions or bans.", "Warning")
+        Notify("Account Safety", "This automation uses a modified client/executor workflow. Roblox warns that exploits and modified software can lead to temporary or permanent account action. No undetected or no-ban guarantee is possible.", "Warning")
     end,
 })
 
@@ -1991,8 +1991,8 @@ end
 
 local function ApplyManualSafetyPreset()
     local disableKeys = {
-        "AutoStartMission", "AutoRetryMission", "AutoSkipCutscene",
-        "AutoFreeChest", "AutoPremiumChest",
+        "AutoFarm", "AutoStartMission", "AutoRetryMission", "AutoSkipCutscene",
+        "AutoFreeChest", "AutoPremiumChest", "MultiHit",
         "AutoBladesRefill", "AutoSpearsRefill", "AutoSpearFire",
         "KillFromAbove", "NapeExtend", "TitanRipper",
         "TitanESP", "NapeESP", "AutoRaid", "AutoRetryRaid",
@@ -2009,10 +2009,14 @@ local function ApplyManualSafetyPreset()
     Settings.ESPShowDistance = false
     Settings.ESPShowHealth = false
     Settings.ESPShowLayers = false
+    Settings.MultiHitCount = 1
 
+    -- Stop any running farm first, restore the character's original collision,
+    -- and then synchronize the visible toggles to the saved manual-play settings.
+    FarmController.SetEnabled(false)
     SyncUIToSettings()
     SaveConfig(true)
-    Notify("Manual Play Preset", "External automation, ESP and movement alterations are disabled. The hub remains a local UI/configuration helper.", "Success")
+    Notify("Manual Play Preset", "Auto Hover Farm, mission automation, ESP and movement alterations are now disabled.", "Success")
 end
 
 local function SaveNamedProfile(rawName)
@@ -2138,14 +2142,14 @@ local function ApplyRecommendedFarmPreset()
         FarmStartGap = 55,
         FarmKeepSegments = 1,
         PrioritizeBosses = true,
-        MultiHit = true,
-        MultiHitCount = 3,
-        HitDelay = 0.45,
-        PauseBetweenKills = 0.50,
+        MultiHit = false,
+        MultiHitCount = 1,
+        HitDelay = 0.70,
+        PauseBetweenKills = 0.25,
         AutoReload = true,
         AutoGrabEscape = true,
         AutoBladesRefill = true,
-        AutoSpearsRefill = true,
+        AutoSpearsRefill = false,
         AutoSpearFire = false,
 
         -- Useful visual assistance
@@ -2173,13 +2177,13 @@ local function ApplyRecommendedFarmPreset()
     SyncUIToSettings()
     SaveConfig(true)
     FarmController.SetEnabled(Settings.AutoFarm)
-    Notify("Recommended Preset", "Recommended Auto Hover Farm settings applied. Start a Shiganshina Skirmish or enable Auto Start Mission.", "Success")
+    Notify("Recommended Preset", "Recommended Auto Hover Farm settings applied. True multi-hit remains disabled; the farm attacks one titan at a time.", "Success")
 end
 
 Tabs.Settings:Section({ Title = "Farming Presets", Icon = "zap" })
 Tabs.Settings:Button({
     Title = "Apply Recommended Mission Farm",
-    Desc = "Auto mission loop, free chest, boss priority, safe multi-hit x3, auto reload/refill, grab escape and Titan ESP",
+    Desc = "Shiganshina mission loop, elevated nape approach, safe retreat, blade reload/refill, grab escape and Titan ESP",
     AutoSave = false,
     Callback = ApplyRecommendedFarmPreset,
 })
@@ -2282,7 +2286,7 @@ Tabs.Settings:Button({
 Tabs.Settings:Section({ Title = "Safety & Performance", Icon = "shield-check" })
 Tabs.Settings:Button({
     Title = "Apply Manual / Account-Safe Defaults",
-    Desc = "Turns off external automation, ESP and movement alterations, then saves the local settings.",
+    Desc = "Stops Auto Hover Farm and mission automation, disables ESP and movement changes, then saves the local settings.",
     AutoSave = false,
     Callback = function()
         ApplyManualSafetyPreset()
@@ -2493,4 +2497,4 @@ if Window.OnDestroy then
     end)
 end
 
-print("[Nidal Hub AOTR] UI foundation loaded. Gameplay options are placeholders in this build.")
+print("[Nidal Hub AOTR] Loaded. Auto Hover Farm is limited to Shiganshina Skirmish and has not been runtime-tested.")
