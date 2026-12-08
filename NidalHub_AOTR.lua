@@ -403,6 +403,7 @@ local Tabs = {
     Movement = Window:Tab({ Title = "Movement", Icon = "move" }),
     Raids = Window:Tab({ Title = "Raids", Icon = "shield" }),
     Loadout = Window:Tab({ Title = "Loadout", Icon = "layers" }),
+    Guides = Window:Tab({ Title = "Build Guide", Icon = "book-open" }),
     Stats = Window:Tab({ Title = "Stats", Icon = "chart-no-axes-combined" }),
     Misc = Window:Tab({ Title = "Misc", Icon = "wrench" }),
     Settings = Window:Tab({ Title = "Settings", Icon = "settings" }),
@@ -594,22 +595,77 @@ AddToggle(Tabs.Raids, "AutoRaid", "Auto Raid", "Starts raid runs where available
 AddToggle(Tabs.Raids, "AutoRetryRaid", "Auto Retry Raid", "Retries a raid after completion")
 AddSlider(Tabs.Raids, "RaidStartDelay", "Raid Start Delay", "Delay before starting another raid", 0, 20, 1)
 
--- Loadout and progression: game-specific settings are deliberately informational first.
+-- Loadout and progression: informational only; no game state is modified.
 AddPreviewNotice(Tabs.Loadout, "LOADOUT AND PROGRESSION")
 Tabs.Loadout:Button({
     Title = "Families / Perks / Artifacts / Memories",
-    Desc = "The AOTR build system will be mapped here after its live data structure is verified.",
+    Desc = "Reference panel only; select and equip these through the game's own menus.",
     AutoSave = false,
     Callback = function()
-        Notify("Loadout", "No in-game loadout data is read or changed in this UI foundation.", "Info")
+        Notify("Loadout", "Use the in-game Equipment menu to manage Families, Perks, Artifacts and Memories.", "Info")
     end,
 })
 Tabs.Loadout:Button({
     Title = "Equipment / Skills / Prestige",
-    Desc = "A dedicated loadout viewer is planned for a later version.",
+    Desc = "Reference panel only; no progression data is read or changed by this hub.",
     AutoSave = false,
     Callback = function()
-        Notify("Progression", "The current build does not inspect or modify game progression.", "Info")
+        Notify("Progression", "Build advice is in the Build Guide tab. Apply all upgrades through the official game UI.", "Info")
+    end,
+})
+
+-- Build advice based on publicly documented in-game perks and skill trees.
+Tabs.Guides:Section({ Title = "ODM / Multi-Hit Build", Icon = "swords" })
+Tabs.Guides:Button({
+    Title = "Multi-Hit Perk Priority",
+    Desc = "Kengo (Mythic) > Carnifex (Legendary) > Butcher (Epic). In-game perks only; no remote-hit automation.",
+    AutoSave = false,
+    Callback = function()
+        Notify("ODM Multi-Hit", "Kengo: ODM/TS damage and durability plus extra limb hits. Carnifex: strongest dedicated multi-limb option. Butcher: useful earlier alternative.", "Info")
+    end,
+})
+Tabs.Guides:Button({
+    Title = "Critical Offense Path",
+    Desc = "For consistent nape hits: the Critical route lists +15% Critical Chance and +30% Critical Damage.",
+    AutoSave = false,
+    Callback = function()
+        Notify("Critical Build", "Pair the Critical Offense path with an ODM damage perk. Add Hand Grinder for grab escape and Blade Dance for mobility; choose Torrential Steel for sustained damage.", "Info")
+    end,
+})
+Tabs.Guides:Button({
+    Title = "Survival / Safer Runs",
+    Desc = "If you die often, prioritize Defense and grab escape before more damage.",
+    AutoSave = false,
+    Callback = function()
+        Notify("Survival Build", "The Endurance route lists +30% Damage Reduction. Hardy Counter helps against grabs; Hand Grinder is an earlier escape option.", "Info")
+    end,
+})
+
+Tabs.Guides:Section({ Title = "Mission Progression", Icon = "map" })
+Tabs.Guides:Button({
+    Title = "Mission Map Priority",
+    Desc = "Giant Forest is listed as the highest-value Aberrant reward map; Shiganshina is a steadier alternative.",
+    AutoSave = false,
+    Callback = function()
+        Notify("Mission Route", "Choose Giant Forest only if you can reliably protect the objective and finish the difficulty. Use Shiganshina as a progression alternative; prioritize clean clears over a higher tier you often fail.", "Info")
+    end,
+})
+Tabs.Guides:Button({
+    Title = "Difficulty Recommendation",
+    Desc = "Stay at the highest difficulty you can clear consistently; don't auto-climb after a failed run.",
+    AutoSave = false,
+    Callback = function()
+        Notify("Difficulty", "A reliable clear loop is better than a higher tier with repeated deaths, lost streaks or failed objectives.", "Info")
+    end,
+})
+
+Tabs.Guides:Section({ Title = "Account Safety", Icon = "shield-check" })
+Tabs.Guides:Button({
+    Title = "AutoFarm / Auto-Mission / Remote Multi-Hit",
+    Desc = "No exploit automation or anti-cheat bypass is included. 'Undetected' claims from script uploaders are not guarantees.",
+    AutoSave = false,
+    Callback = function()
+        Notify("Account Safety", "Keep external automation and remote manipulation disabled. Roblox prohibits exploits and modified clients can lead to account restrictions or bans.", "Warning")
     end,
 })
 
@@ -1067,6 +1123,32 @@ local function SyncUIToSettings()
     ConfigLoading = false
 end
 
+local function ApplyManualSafetyPreset()
+    local disableKeys = {
+        "AutoStartMission", "AutoRetryMission", "AutoSkipCutscene",
+        "AutoFreeChest", "AutoPremiumChest",
+        "AutoBladesRefill", "AutoSpearsRefill", "AutoSpearFire",
+        "KillFromAbove", "NapeExtend", "TitanRipper",
+        "TitanESP", "NapeESP", "AutoRaid", "AutoRetryRaid",
+        "AntiAFK", "AutoHideUI", "RemoveDamageText",
+    }
+    for _, key in ipairs(disableKeys) do
+        Settings[key] = false
+    end
+
+    Settings.MovementMode = "Default"
+    Settings.MovementSpeed = 1
+    Settings.MovementHeight = 1
+    Settings.ESPShowName = false
+    Settings.ESPShowDistance = false
+    Settings.ESPShowHealth = false
+    Settings.ESPShowLayers = false
+
+    SyncUIToSettings()
+    SaveConfig(true)
+    Notify("Manual Play Preset", "External automation, ESP and movement alterations are disabled. The hub remains a local UI/configuration helper.", "Success")
+end
+
 local function SaveNamedProfile(rawName)
     local name = NormalizeProfileName(rawName)
     if not name then
@@ -1257,6 +1339,16 @@ Tabs.Settings:Button({
         if Dashboard.Panel then
             Dashboard.Panel.Visible = true
         end
+    end,
+})
+
+Tabs.Settings:Section({ Title = "Safety & Performance", Icon = "shield-check" })
+Tabs.Settings:Button({
+    Title = "Apply Manual / Account-Safe Defaults",
+    Desc = "Turns off external automation, ESP and movement alterations, then saves the local settings.",
+    AutoSave = false,
+    Callback = function()
+        ApplyManualSafetyPreset()
     end,
 })
 
